@@ -98,6 +98,38 @@ end
 
 When the shipment becomes `shipped`, license keys are assigned to the inventory unit and mail is delivered. This gem has two observer to trigger this event.
 
+### [PaymentObserver](https://github.com/degica/spree-license-key/blob/master/app/models/spree/payment_observer.rb) and [OrderObserver](https://github.com/degica/spree-license-key/blob/master/app/models/spree/order_observer.rb)
+
+Both observers call `after_finalize!` when everything is ready.
+
+OrderObserver#after_transition
+```ruby
+  def after_transition(order, transition)
+    if transition.to == "complete" && order.paid?
+      order.after_finalize!
+    end
+  end
+```
+
+PaymentObserver#after_transition
+```ruby
+  def after_transition(payment, transition)
+    if transition.to == 'completed'
+      payment.order.after_finalize!
+    end
+  end
+```
+
+-> [Order#after_finalize!](https://github.com/degica/spree-license-key/blob/master/app/models/spree/order_decorator.rb#L27)
+
+```ruby
+  def after_finalize!
+    electronic_shipments.each do |shipment|
+      shipment.delay.asynchronous_ship! if shipment.can_ship?
+    end
+  end
+```
+
 ### [ShipmentObserver](https://github.com/degica/spree-license-key/blob/master/app/models/spree/shipment_observer.rb)
 
 ```ruby
@@ -150,15 +182,5 @@ When the shipment becomes `shipped`, license keys are assigned to the inventory 
       timestamp = DateTime.now
       keys.each { |key| key.update_attributes!(inventory_unit_id: inventory_unit.id, activated_on: timestamp) }
     end
-```
-
-### [PaymentObserver](https://github.com/degica/spree-license-key/blob/master/app/models/spree/payment_observer.rb)
-
-```ruby
-  def after_transition(payment, transition)
-    if transition.to == 'completed'
-      payment.order.after_finalize!
-    end
-  end
 ```
 

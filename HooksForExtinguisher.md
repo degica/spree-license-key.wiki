@@ -8,7 +8,7 @@ This gem has following hooks for Extnguisher(Spree)
 
 ## [OrderPopulator#check_stock_levels](https://github.com/degica/liquidus/blob/master/core/app/models/spree/order_populator.rb#L55)
 
-This checks stocks of license keys for the `Variant` when the user tries to pick up an item.
+This checks stocks of license keys for the `Variant` when user tries to pick up an item.
 
 -> [Variant#on_hand(_with_electronic_delivery)](https://github.com/degica/spree-license-key/blob/master/app/models/spree/variant_decorator.rb#L17)
 
@@ -41,23 +41,77 @@ This checks stocks of license keys for the `Variant` when the user tries to pick
 
 ## [Order#finalize!](https://github.com/degica/liquidus/blob/master/core/app/models/spree/order.rb#L383)
 
+This creates an `InventoryUnit` and a `Shipment` for the order and variants when user paid.
 
+```ruby
+def finalize!
+      touch :completed_at
+      InventoryUnit.assign_opening_inventory(self)
+      ...
+end
+```
 
-Order#finalize!
--> InventoryUnit.assign_opening_inventory
-  -> order.line_items.each do |line_item|
+-> [InventoryUnit.assign_opening_inventory](https://github.com/degica/liquidus/blob/master/core/app/models/spree/inventory_unit.rb#L37)
+
+```ruby
+    def self.assign_opening_inventory(order)
+      return [] unless order.completed?
+
+      #increase inventory to meet initial requirements
+      order.line_items.each do |line_item|
         increase(order, line_item.variant, line_item.quantity)
       end
-      -> InventoryUnit#increase_with_electronic_shipments
-         -> InventoryUnit#create_electronic_units
+    end
+```
 
-ShipmentObserver#before_transition
- def before_transition(shipment, transition)
+-> [InventoryUnit#increase_with_electronic_shipments](https://github.com/degica/spree-license-key/blob/master/app/models/spree/inventory_unit_decorator.rb#L18) -> InventoryUnit#create_electronic_units
+
+```ruby
+    def increase_with_electronic_shipments(order, variant, quantity)
+      if variant.electronic_delivery?
+        # Simplified from spree-core: no tracking levels and always
+        # create inventory units for electronic variants
+        create_electronic_units(order, variant, quantity)
+      else
+        increase_without_electronic_shipments(order, variant, quantity)
+      end
+    end
+    alias_method_chain :increase, :electronic_shipments
+
+    private
+
+    # paraphrased from spree-core (create_units), with changes to assign
+    # inventory units to electronic shipment or create new electronic shipment
+    def create_electronic_units(order, variant, quantity)
+      shipment = order.shipments.electronic.first
+
+      inventory_units = quantity.times.map do
+        order.inventory_units.create( { variant: variant, state: "sold", shipment: shipment }, without_protection: true)
+      end
+
+      # create new shipment if none existed and assign inventory units
+      order.shipments.electronic.create!(inventory_units: inventory_units) if shipment.nil?
+    end
+```
+
+### State Transition of Shipment
+
+When the shipment becomes `shipped`, license keys are assigned to the inventory unit and mail is delivered. This gem has two observer to trigger this event.
+
+### [ShipmentObserver](https://github.com/degica/spree-license-key/blob/master/app/models/spree/shipment_observer.rb)
+
+```ruby
+  def before_transition(shipment, transition)
     if transition.to == "shipped" && shipment.electronic?
       shipment.electronic_delivery!
     end
   end
--> Shipment#electronic_delivery!
+```
+
+-> [Shipment#electronic_delivery!
+](https://github.com/degica/spree-license-key/blob/master/app/models/spree/shipment_decorator.rb#L9)
+
+```ruby
   def electronic_delivery!
     inventory_units.each do |inventory_unit|
       if inventory_unit.license_keys.empty? && inventory_unit.has_electronic_delivery_keys?
@@ -66,11 +120,18 @@ ShipmentObserver#before_transition
       end
     end
   end
--> InventoryUnit#populate_license_keys
+```
+-> [InventoryUnit#populate_license_keys](https://github.com/degica/spree-license-key/blob/master/app/models/spree/inventory_unit_decorator.rb#L9)
+
+```ruby
   def populate_license_keys
     license_key_populator.populate(self, electronic_delivery_keys)
   end
--> LicenseKeyPopulator#populate
+```
+
+->[LicenseKeyPopulator#populate](https://github.com/degica/spree-license-key/blob/master/app/models/spree/license_key_populator.rb#L13)
+
+```ruby
     def populate(inventory_unit, quantity)
       ActiveRecord::Base.transaction do
         license_key_types.each do |license_key_type|
@@ -84,9 +145,20 @@ ShipmentObserver#before_transition
         LicenseKey.where(inventory_unit_id: inventory_unit.id).order('id desc').all
       end
     end
+    ...
     def assign_keys!(keys, inventory_unit)
       timestamp = DateTime.now
       keys.each { |key| key.update_attributes!(inventory_unit_id: inventory_unit.id, activated_on: timestamp) }
     end
--> 
+```
+
+### [PaymentObserver](https://github.com/degica/spree-license-key/blob/master/app/models/spree/payment_observer.rb)
+
+```ruby
+  def after_transition(payment, transition)
+    if transition.to == 'completed'
+      payment.order.after_finalize!
+    end
+  end
+```
 

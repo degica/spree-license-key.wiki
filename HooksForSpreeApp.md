@@ -1,6 +1,6 @@
 ## Summary
 
-This gem has following hooks for Extnguisher(Spree)
+This gem has following hooks for Spree Applications
 
 * [OrderPopulator#check_stock_levels](https://github.com/degica/liquidus/blob/master/core/app/models/spree/order_populator.rb#L55)
 * [Order#finalize!](https://github.com/degica/liquidus/blob/master/core/app/models/spree/order.rb#L383)
